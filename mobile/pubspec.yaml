@@ -9,7 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  camera: ^0.11.0                       # live frames
+  camera: ^0.12.0                       # live frames (CameraX with modern deps)
   google_mlkit_pose_detection: ^0.16.1  # Model C (BlazePose, on device)
   google_mlkit_commons: any             # InputImage types (version pinned by the pose package)
   tflite_flutter: ^0.12.1               # Model A (on device)

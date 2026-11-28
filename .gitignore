@@ -6,6 +6,10 @@ mobile/.packages
 mobile/ios/Pods/
 mobile/ios/.symlinks/
 mobile/assets/models/*.tflite
+# IDE
+.idea/
+*.iml
+
 # Python
 __pycache__/
 *.pyc
