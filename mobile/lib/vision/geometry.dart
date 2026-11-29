@@ -31,6 +31,14 @@ double _dist(Lm a, Lm b) => math.sqrt(math.pow(a.x - b.x, 2) + math.pow(a.y - b.
 
 bool allVisible(Pose33 p, List<int> idx, [double t = visThresh]) => idx.every((i) => p[i].v >= t);
 
+/// True when every required joint on at least ONE side of the body is visible (BlazePose: odd index = left,
+/// even = right). Side and oblique views always hide the far arm/leg, so requiring both sides (allVisible)
+/// rejected good camera setups and made the app ask to "step back" when the user was fully in frame.
+bool oneSideVisible(Pose33 p, List<int> idx, [double t = visThresh]) {
+  bool all(Iterable<int> s) => s.isNotEmpty && s.every((i) => p[i].v >= t);
+  return all(idx.where((i) => i.isOdd)) || all(idx.where((i) => i.isEven));
+}
+
 /// Angle that drives rep counting ('knee' or 'elbow'; combine 'mean' or 'min').
 double primaryAngle(Pose33 p, String which, String combine) {
   late List<double> vals, vis;

@@ -1,4 +1,5 @@
-// Talks to the Cloud Run backend: Model B (fine-tuned Gemini coach) and Model D (trainer images).
+// Talks to the Cloud Run backend: Model B (fine-tuned Gemini coach), the between-set coach and Model D
+// (trainer images).
 // If the backend is unreachable, the app falls back to local cues so a workout never stalls.
 import 'dart:async';
 import 'dart:convert';
@@ -49,6 +50,51 @@ class CoachReply {
       };
 }
 
+/// Between-set coach reply (backend /v1/set-summary, base Gemini over the whole set's stats).
+class SetSummary {
+  final String headline, wentWell, focus, cue, source;
+  final int restSeconds;
+  final int? formScore;
+  final Map<String, int> errorCounts;
+  final double? modelLatencyMs;
+
+  const SetSummary({
+    required this.headline,
+    required this.wentWell,
+    required this.focus,
+    required this.cue,
+    required this.restSeconds,
+    required this.source,
+    this.formScore,
+    this.errorCounts = const {},
+    this.modelLatencyMs,
+  });
+
+  factory SetSummary.fromJson(Map<String, dynamic> j) => SetSummary(
+        headline: j['headline'] as String,
+        wentWell: (j['went_well'] ?? '') as String,
+        focus: (j['focus'] ?? '') as String,
+        cue: (j['cue'] ?? '') as String,
+        restSeconds: (j['rest_seconds'] as num?)?.toInt() ?? 60,
+        source: (j['source'] ?? 'unknown') as String,
+        formScore: (j['form_score'] as num?)?.toInt(),
+        errorCounts: ((j['error_counts'] ?? {}) as Map).map((k, v) => MapEntry(k as String, (v as num).toInt())),
+        modelLatencyMs: (j['model_latency_ms'] as num?)?.toDouble(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'headline': headline,
+        'went_well': wentWell,
+        'focus': focus,
+        'cue': cue,
+        'rest_seconds': restSeconds,
+        'form_score': formScore,
+        'error_counts': errorCounts,
+        'source': source,
+        'model_latency_ms': modelLatencyMs,
+      };
+}
+
 class TrainerImage {
   final Uint8List? bytes;
   final String source, prompt;
@@ -83,6 +129,30 @@ class CoachClient {
       return localReply(situation, 'offline:timeout');
     } catch (e) {
       return localReply(situation, 'offline:${e.runtimeType}');
+    }
+  }
+
+  /// reps: [{rep_index, action, error, severity, top_prob}] for the set that just ended.
+  Future<SetSummary> setSummary(String exercise, int setIndex, List<Map<String, dynamic>> reps,
+      {double? durationS, String sessionId = ''}) async {
+    try {
+      final r = await _http
+          .post(Uri.parse('$baseUrl/v1/set-summary'),
+              headers: _headers,
+              body: jsonEncode({
+                'session_id': sessionId,
+                'exercise': exercise,
+                'set_index': setIndex,
+                'duration_s': durationS,
+                'reps': reps,
+              }))
+          .timeout(const Duration(seconds: 15));
+      if (r.statusCode == 200) return SetSummary.fromJson(jsonDecode(r.body) as Map<String, dynamic>);
+      return localSetSummary(reps, 'offline:http_${r.statusCode}');
+    } on TimeoutException {
+      return localSetSummary(reps, 'offline:timeout');
+    } catch (e) {
+      return localSetSummary(reps, 'offline:${e.runtimeType}');
     }
   }
 

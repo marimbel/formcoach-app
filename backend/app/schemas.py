@@ -73,3 +73,34 @@ class TrainerResponse(BaseModel):
     source: str  # generated | cache | static | none
     prompt: str
     latency_ms: float
+
+
+# ---------------------------------------------------------------- between-set coach
+class SetRep(BaseModel):
+    """One rep as the app already logs it: the per-rep coach decision (Model B or fallback)."""
+    rep_index: int = Field(ge=1)
+    action: Literal["coach", "praise", "reposition", "hold"]
+    error: str | None = None
+    severity: Literal["low", "medium", "high"] | None = None
+    top_prob: float | None = Field(default=None, ge=0, le=1)
+
+
+class SetSummaryRequest(BaseModel):
+    session_id: str = ""
+    exercise: Exercise
+    set_index: int = Field(default=1, ge=1)
+    duration_s: float | None = Field(default=None, ge=0)
+    reps: list[SetRep] = Field(default_factory=list, max_length=200)
+    model: Literal["base", "mock"] | None = None
+
+
+class SetSummaryResponse(BaseModel):
+    headline: str
+    went_well: str
+    focus: str
+    cue: str  # spoken at the start of the next set, <= 12 words
+    rest_seconds: int = Field(ge=15, le=240)
+    form_score: int | None = Field(default=None, ge=0, le=100)
+    error_counts: dict[str, int] = {}
+    source: str  # gemini-base | rules | fallback:<reason>
+    model_latency_ms: float | None = None

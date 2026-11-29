@@ -165,3 +165,57 @@ def test_thinking_level_sent_and_dropped_when_rejected():
     assert r.json()["source"] == "gemini-tuned"
     api.post("/v1/coach", json={"situation": SITUATION})
     assert pm.calls.count(None) == 1  # rejected once, then never sent again
+
+
+# ---------------------------------------------------------------- between-set coach
+SET_REPS = [{"rep_index": 1, "action": "praise", "error": "correct"},
+            {"rep_index": 2, "action": "praise", "error": "correct"},
+            {"rep_index": 3, "action": "coach", "error": "forward_lean", "severity": "medium"},
+            {"rep_index": 4, "action": "coach", "error": "forward_lean", "severity": "high"},
+            {"rep_index": 5, "action": "hold"},
+            {"rep_index": 6, "action": "reposition"}]
+SET_GOOD = json.dumps({"headline": "2 of 4 judged reps were clean.", "went_well": "Your first two reps were solid.",
+                       "focus": "Keep your chest up as you tire.", "cue": "Chest up, sit back.", "rest_seconds": 90})
+
+
+def test_set_summary_gemini():
+    client, m = fake_client(text=SET_GOOD)
+    api = TestClient(create_app(settings(), client=client))
+    r = api.post("/v1/set-summary", json={"exercise": "squat", "set_index": 2, "reps": SET_REPS})
+    assert r.status_code == 200, r.text
+    b = r.json()
+    assert b["source"] == "gemini-base" and b["rest_seconds"] == 90 and b["cue"] == "Chest up, sit back."
+    assert b["form_score"] == 50 and b["error_counts"] == {"forward_lean": 2}
+    call = m.calls[0]
+    assert call.model == "gemini-3.5-flash" and call.config.response_mime_type == "application/json"
+    stats = json.loads(call.contents.split("\n", 1)[1])
+    assert stats["judged_reps"] == 4 and stats["errors_second_half"] == 2 and stats["not_judged"]["reposition"] == 1
+
+
+def test_set_summary_falls_back():
+    client, _ = fake_client(text="not json at all")
+    api = TestClient(create_app(settings(), client=client))
+    b = api.post("/v1/set-summary", json={"exercise": "squat", "reps": SET_REPS}).json()
+    assert b["source"] == "fallback:invalid_output" and "leaning forward" in b["headline"]
+    assert b["rest_seconds"] == 90  # errors got worse late in the set -> longer rest
+    client, _ = fake_client(exc=RuntimeError("quota"))
+    api = TestClient(create_app(settings(), client=client))
+    assert api.post("/v1/set-summary", json={"exercise": "squat", "reps": SET_REPS}).json()["source"] == "fallback:RuntimeError"
+
+
+def test_set_summary_mock_and_empty():
+    api = TestClient(create_app(settings(default_coach="mock")))
+    b = api.post("/v1/set-summary", json={"exercise": "push_up", "reps": []}).json()
+    assert b["source"] == "rules" and b["form_score"] is None and "frame" in b["focus"]
+    clean = [{"rep_index": i, "action": "praise", "error": "correct"} for i in range(1, 6)]
+    b = api.post("/v1/set-summary", json={"exercise": "push_up", "reps": clean}).json()
+    assert b["form_score"] == 100 and b["error_counts"] == {}
+
+
+def test_draft_coaches_occluded_side_view():
+    # far-side joints hidden in a side view must not force "reposition" when overall visibility is fine
+    sit = json.loads(json.dumps(SITUATION))
+    sit["pose_quality"] = {"visibility": 0.8, "required_visible": False}
+    sit["view"] = "front"
+    api = TestClient(create_app(settings(default_coach="mock")))
+    assert api.post("/v1/coach", json={"situation": sit}).json()["action"] != "reposition"
