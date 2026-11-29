@@ -42,6 +42,8 @@ class SessionLog {
   final List<RepRecord> reps = [];
   final List<double> poseMs = [];
   final List<double> frameIntervalsMs = [];
+  final List<Map<String, dynamic>> liveCues = []; // mid-rep on-device cues
+  final List<Map<String, dynamic>> sets = []; // between-set coach summaries
   int repositionPrompts = 0;
 
   SessionLog({required this.sessionId, required this.exercise, required this.coachModel, required this.scenario});
@@ -70,6 +72,8 @@ class SessionLog {
       'end_to_end_ms_p50': r1(pct(e2e, 0.5)),
       'fallback_replies': reps.where((r) => !((r.reply?['source'] ?? '') as String).startsWith('gemini')).length,
       'reposition_prompts': repositionPrompts,
+      'live_cues': liveCues.length,
+      'sets': sets.length,
     };
   }
 
@@ -81,6 +85,8 @@ class SessionLog {
         'started': started.toIso8601String(),
         'stats': stats(),
         'reps': reps.map((r) => r.toJson()).toList(),
+        'live_cues': liveCues,
+        'sets': sets,
       };
 
   Future<String> save() async {

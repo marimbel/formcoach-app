@@ -113,13 +113,15 @@ class RepCounter {
 /// "Can we see the body well enough?" with hysteresis so one bad frame doesn't nag the user.
 class VisibilityGate {
   final List<int> requiredIdx;
-  final double gateSeconds;
+  final double gateSeconds, minMeanVisibility;
   double? _badSince;
-  VisibilityGate(this.requiredIdx, {this.gateSeconds = 1.0});
+  VisibilityGate(this.requiredIdx, {this.gateSeconds = 1.0, this.minMeanVisibility = 0.5});
 
   /// Returns true when the user should be asked to reposition.
+  /// OK = one whole side of the body is visible and overall visibility is reasonable. (Requiring both sides
+  /// failed in every side/oblique view because the far limbs are occluded.)
   bool update(Pose33? p, double t) {
-    final ok = p != null && allVisible(p, requiredIdx);
+    final ok = p != null && oneSideVisible(p, requiredIdx) && meanVisibility(p) >= minMeanVisibility;
     if (ok) {
       _badSince = null;
       return false;

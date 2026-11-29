@@ -17,7 +17,9 @@ const _cues = {
 
 CoachReply localReply(Map<String, dynamic> s, String source) {
   final q = s['pose_quality'] as Map<String, dynamic>;
-  if (q['required_visible'] != true || (q['visibility'] as num) < 0.6) {
+  // Same rule as the backend: reposition only on low overall visibility (required_visible needs both sides,
+  // which side views never pass).
+  if ((q['visibility'] as num) < 0.6) {
     return CoachReply(
         action: 'reposition', cue: 'Adjust the camera so your whole body is visible.',
         explanation: 'Key joints were not clearly visible.', source: source);
@@ -35,4 +37,48 @@ CoachReply localReply(Map<String, dynamic> s, String source) {
   return CoachReply(
       action: 'coach', error: err, severity: p > 0.7 ? 'medium' : 'low', cue: cue,
       explanation: 'Model A flagged ${err.replaceAll('_', ' ')} (${(p * 100).round()}%).', source: source);
+}
+
+
+/// Offline between-set summary (mirrors backend/app/set_coach.py rule_summary, simplified).
+SetSummary localSetSummary(List<Map<String, dynamic>> reps, String source) {
+  final judged = reps.where((r) => r['action'] == 'coach' || r['action'] == 'praise').toList();
+  final errs = <String, int>{};
+  for (final r in judged) {
+    final e = r['error'] as String?;
+    if (r['action'] == 'coach' && e != null && e != 'correct') errs[e] = (errs[e] ?? 0) + 1;
+  }
+  final clean = judged.length - errs.values.fold(0, (a, b) => a + b);
+  final score = judged.isEmpty ? null : (100 * clean / judged.length).round();
+  if (judged.isEmpty) {
+    return SetSummary(
+        headline: "${reps.length} reps done, but I couldn't see you well enough to judge them.",
+        wentWell: 'You kept moving through the whole set.',
+        focus: 'Set the phone so your whole body is in frame before the next set.',
+        cue: 'Whole body in frame, then go.',
+        restSeconds: 60,
+        source: source);
+  }
+  if (errs.isEmpty) {
+    return SetSummary(
+        headline: 'Clean set: $clean of ${judged.length} reps looked good.',
+        wentWell: 'Your form held up across the set.',
+        focus: 'Keep the same tempo and control next set.',
+        cue: 'Same control, same depth.',
+        restSeconds: 60,
+        formScore: score,
+        source: source);
+  }
+  final top = errs.entries.reduce((a, b) => b.value > a.value ? b : a);
+  final cue = _cues.entries.firstWhere((e) => e.key.endsWith('__${top.key}'),
+      orElse: () => const MapEntry('', 'Slow and controlled.')).value;
+  return SetSummary(
+      headline: '$clean of ${judged.length} reps were clean; ${top.key.replaceAll('_', ' ')} showed up ${top.value} times.',
+      wentWell: 'You finished all ${reps.length} reps.',
+      focus: cue,
+      cue: cue.split(' ').take(12).join(' '),
+      restSeconds: 75,
+      formScore: score,
+      errorCounts: errs,
+      source: source);
 }

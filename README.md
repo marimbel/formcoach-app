@@ -78,6 +78,10 @@ your Vertex AI quota, so don't commit the key. Set a billing budget alert.
 | `COACH_TIMEOUT_S` | after this the backend answers with the rule-based fallback (default 6) |
 | `SEND_IMAGE_TO_GEMINI` | send the 224 px bottom-of-rep crop with the evidence (default true) |
 
+**Endpoints:** `POST /v1/coach` (Model B, per rep), `POST /v1/set-summary` (between-set coach: base Gemini
+over the whole set's per-rep decisions → summary, focus for the next set, spoken cue, rest time; rule-based
+fallback), `POST /v1/trainer-image` (Model D), `GET /healthz`. All POSTs need the `x-api-key` header.
+
 ## API
 `POST /v1/coach`: `{situation, image_jpeg_b64?, model?}` → `{action, error, cue, explanation, severity, visual_prompt, source, model_latency_ms}`
 `POST /v1/trainer-image`: `{exercise, error, visual_prompt?}` → `{image_b64, source: generated|cache|static|none, prompt}`

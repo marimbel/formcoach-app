@@ -3,6 +3,7 @@
 //   -> rep counter (knee/elbow angle) -> snapshots of the 3 deepest frames
 //   -> on rep end: Model A on the crops (on device) + joint-angle features
 //   -> Model B coach via backend (Gemini) -> spoken cue / UI;  Model D on request (trainer screen).
+//   During the rep: on-device mid-rep cues (live_cues.dart). Between sets: Gemini set coach (endSet()).
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show Size;
@@ -19,6 +20,7 @@ import '../vision/geometry.dart';
 import '../vision/pose_service.dart';
 import '../vision/temporal.dart';
 import 'coach_client.dart';
+import 'live_cues.dart';
 import 'session_log.dart';
 
 class _Snap {
@@ -48,6 +50,7 @@ class SessionController extends ChangeNotifier {
   PoseSmoother _smoother = PoseSmoother();
   late final RepCounter counter;
   late final VisibilityGate gate;
+  late final LiveCueEngine _live;
 
   // UI state
   Pose33? landmarks;
@@ -58,6 +61,11 @@ class SessionController extends ChangeNotifier {
   bool audioEnabled;
   CoachReply? lastReply;
   String? cameraError;
+  bool liveCuesEnabled;
+  LiveCue? liveCue; // last mid-rep cue (shown briefly as a banner)
+  int setIndex = 1;
+  int _setStartRep = 0, _setStartCount = 0;
+  double _setStartT = 0;
 
   // per-rep state
   final List<_Snap> _snaps = [];
@@ -76,11 +84,13 @@ class SessionController extends ChangeNotifier {
     required this.coachModel,
     required String scenario,
     this.audioEnabled = true,
+    this.liveCuesEnabled = true,
     this.preferFrontCamera = true,
     CoachClient? coachClient,
   }) : coach = coachClient ?? CoachClient() {
     counter = RepCounter(top: ex.top, bottomEnter: ex.bottomEnter, minRepSeconds: ex.minRepSeconds);
     gate = VisibilityGate(ex.requiredLandmarks, gateSeconds: config.gateSeconds);
+    _live = LiveCueEngine(ex.id);
     log = SessionLog(
         sessionId: DateTime.now().millisecondsSinceEpoch.toString(),
         exercise: ex.id,
@@ -97,6 +107,8 @@ class SessionController extends ChangeNotifier {
   bool get isFrontCamera => controller?.description.lensDirection == CameraLensDirection.front;
   bool get modelALoaded => classifier != null;
   int get reps => counter.count;
+  int get setReps => counter.count - _setStartCount;
+  bool get showLiveCue => liveCue != null && _now - liveCue!.t < 1.6;
 
   Future<void> start() async {
     await _tts.setLanguage('en-US');
@@ -196,6 +208,11 @@ class SessionController extends ChangeNotifier {
         _snaps.clear();
         _visSum = 0;
         _visN = 0;
+        _live.startRep();
+      }
+      if (counter.inDown && liveCuesEnabled) {
+        final cue = _live.update(smoothed, t);
+        if (cue != null) _speakLive(cue);
       }
       if (counter.inDown || ev.completed != null) {
         _visSum += gate.meanVisibility(smoothed);
@@ -280,11 +297,21 @@ class SessionController extends ChangeNotifier {
     _notify();
   }
 
+  void _speakLive(LiveCue cue) {
+    liveCue = cue;
+    log.liveCues.add(cue.toJson());
+    if (audioEnabled) _tts.speak(cue.cue);
+    HapticFeedback.lightImpact();
+  }
+
   void _maybeSpeak(CoachReply r) {
     final now = _now;
     final wasError = _lastWasError;
     _lastWasError = r.action == 'coach';
     if (r.action == 'hold' || r.cue.isEmpty) return;
+    // already said it mid-rep: don't repeat the same error right after, unless it's become serious
+    final lc = liveCue;
+    if (r.action == 'coach' && lc != null && lc.error == r.error && now - lc.t < 5 && r.severity != 'high') return;
     final cooldownOk = now - _lastSpokeAt >= config.speakCooldownSeconds;
     if (r.action == 'praise') {
       _praiseCount++;
@@ -305,6 +332,45 @@ class SessionController extends ChangeNotifier {
     _tts.speak(ex.id == 'push_up'
         ? 'Move the phone so I can see you from head to heels.'
         : 'Step back so I can see your whole body.');
+  }
+
+  /// Ends the current set: pauses, waits briefly for the last rep's coach reply, then asks the between-set
+  /// coach (Gemini over the whole set) for a summary, a focus for the next set and a rest time.
+  Future<SetSummary> endSet() async {
+    pause();
+    for (var i = 0; i < 30 && coachBusy; i++) {
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+    final from = _setStartRep <= log.reps.length ? _setStartRep : log.reps.length;
+    final reps = log.reps.sublist(from).map((r) {
+      final reply = r.reply ?? const <String, dynamic>{};
+      final ma = r.situation['model_a'] as Map<String, dynamic>?;
+      return <String, dynamic>{
+        'rep_index': r.index,
+        'action': reply['action'] ?? 'hold',
+        'error': reply['error'] ?? (reply['action'] == 'praise' ? 'correct' : null),
+        'severity': reply['severity'],
+        if (ma != null) 'top_prob': (ma['top_prob'] as num).toDouble(),
+      };
+    }).toList();
+    final summary = await coach.setSummary(ex.id, setIndex, reps,
+        durationS: _now - _setStartT, sessionId: log.sessionId);
+    log.sets.add({'set': setIndex, 'reps': reps.length, ...summary.toJson()});
+    if (audioEnabled && !_disposed) _tts.speak('${summary.headline} ${summary.focus}');
+    return summary;
+  }
+
+  /// Starts the next set after the rest; speaks the focus cue from the set coach.
+  void startNextSet(SetSummary? last) {
+    setIndex++;
+    _setStartRep = log.reps.length;
+    _setStartCount = counter.count;
+    _setStartT = _now;
+    _history.clear();
+    liveCue = null;
+    lastReply = null;
+    resume();
+    if (audioEnabled && last != null && last.cue.isNotEmpty) _tts.speak(last.cue);
   }
 
   Future<String> finish() async {
