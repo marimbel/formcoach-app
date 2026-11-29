@@ -13,7 +13,7 @@ and coaches you out loud after each rep. Four models work together (details in `
 | D | Gemini 3.1 Flash Image (pretrained) | illustration of the corrected form | Vertex AI via Cloud Run |
 
 Model development (training, fine-tuning, evaluation) is in **formcoach-models** ([repository 2](https://github.com/marimbel/formcoach-models)).
-📄 **[Documentation Report (PDF)](docs/FormCoach_Documentation_Report.pdf)**: data documentation, model results, system documentation · 🎥 Demo video: *(YouTube link)* ([shot list and narration](docs/demo_video_script.md))
+📄 **[Documentation Report (PDF)](docs/FormCoach_Documentation_Report.pdf)**: data documentation, model results, system documentation · 🎥 Demo video: *(YouTube link)* ([video script](docs/demo_video_script.md) · [live emulator demo script](docs/emulator_demo_script.md))
 
 ## The app
 
