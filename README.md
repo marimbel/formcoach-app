@@ -13,7 +13,23 @@ and coaches you out loud after each rep. Four models work together (details in `
 | D | Gemini 3.1 Flash Image (pretrained) | illustration of the corrected form | Vertex AI via Cloud Run |
 
 Model development (training, fine-tuning, evaluation) is in **formcoach-models** ([repository 2](https://github.com/marimbel/formcoach-models)).
-📄 **[Documentation Report (PDF)](docs/FormCoach_Documentation_Report.pdf)**: data documentation, model results, system documentation · 🎥 Demo video: *(YouTube link)* ([video script](docs/demo_video_script.md) · [live emulator demo script](docs/emulator_demo_script.md))
+## Final deliverables
+
+📄 **[Documentation Report (PDF)](docs/FormCoach_Documentation_Report.pdf)** (30 pages; also uploaded to Canvas) covers deliverables 3–5:
+
+| Deliverable | Where in the report |
+|---|---|
+| **3. Data Documentation**: every dataset (Zenodo squat images, Mendeley multi-view videos, REHAB24-6, our own recordings), licences, labels, labelling, preprocessing, splits, Model B data | Section 4 |
+| **4. Model Results**: training curves, validation results, **test results on our own recordings**, metrics, confusion matrices, successful and failure examples, **base vs fine-tuned Gemini** | Section 11 (11.1 training + validation · 11.2 success/failure examples · 11.3 base vs fine-tuned Gemini · 11.4 test set + fusion follow-up) |
+| **5. System Documentation**: overview, architecture, installation/setup, data, Model A specs, Model B fine-tuning specs, additional models, mobile app GUI + specs, cloud/backend specs, testing/eval, results discussion (outcomes, failures, limitations), reproduction steps, demo video | Sections 1–14 (1 overview · 2 architecture · 3 setup · 4 data · 5 Model A · 6 Model B · 7 additional models · 8 app GUI · 9 backend · 10 testing · 12 discussion · 13 reproduce · 14 video) |
+
+**Headline results**
+- **Model B (fine-tuned Gemini 3.5 Flash)**, 60 human-reviewed held-out situations: right action 78% (base) → 93% (run 1) → 95% (run 2); right error 85% → 95% → 97%.
+- **Model A (MobileNetV3-Large)**: 88% rep accuracy on held-out validation people (public data), but only **15% on our own recordings** (test set). It learned the public datasets' look, not the errors; the joint-angle baseline transfers better (squat 0.43, push-up 0.79). Full analysis in Section 11.4 and 12.
+
+🎥 **Demonstration video (narrated, real phone camera, unseen people):** *(YouTube link added after upload)* · [video script](docs/demo_video_script.md) · [live emulator demo script](docs/emulator_demo_script.md)
+
+🛠️ Model development code (Model A training, Gemini fine-tuning, evaluation, data preparation): [formcoach-models](https://github.com/marimbel/formcoach-models) (repository 2).
 
 ## The app
 
