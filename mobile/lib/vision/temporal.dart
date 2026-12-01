@@ -135,16 +135,30 @@ class VisibilityGate {
   }
 
   /// Returns true when the user should be asked to reposition.
-  /// OK = one whole side of the body is visible and overall visibility is reasonable. (Requiring both sides
-  /// failed in every side/oblique view because the far limbs are occluded.)
+  /// OK = one whole side of the body is visible and that visible side has good mean visibility.
+  /// (Averaging BOTH sides failed in side-view push-ups/lunges because the occluded far side
+  /// pulled the 2-sided mean below 0.5 even when the near side was completely clear.)
   bool update(Pose33? p, double t) {
-    final ok = p != null && oneSideVisible(p, requiredIdx) && meanVisibility(p) >= minMeanVisibility;
+    final ok = p != null && oneSideVisible(p, requiredIdx) && bestSideVisibility(p) >= minMeanVisibility;
     if (ok) {
       _badSince = null;
       return false;
     }
     _badSince ??= t;
     return t - _badSince! >= gateSeconds;
+  }
+
+  double bestSideVisibility(Pose33 p) {
+    double sideMean(Iterable<int> idx) {
+      final list = idx.toList();
+      if (list.isEmpty) return 0.0;
+      return list.map((i) => p[i].v).reduce((a, b) => a + b) / list.length;
+    }
+
+    return math.max(
+      sideMean(requiredIdx.where((i) => i.isOdd)),
+      sideMean(requiredIdx.where((i) => i.isEven)),
+    );
   }
 
   double meanVisibility(Pose33 p) =>

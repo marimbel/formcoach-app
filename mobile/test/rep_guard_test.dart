@@ -217,4 +217,47 @@ void main() {
     expect(fired, isNotNull);
     expect(fired!.error, 'heel_lift');
   });
+
+  test('VisibilityGate accepts side-view push-up when near side is clear and far side is occluded', () {
+    const pushUpReq = [11, 12, 13, 14, 15, 16, 23, 24, 27, 28];
+    final gate = VisibilityGate(pushUpReq, gateSeconds: 1.0);
+    final pts = List<Lm>.filled(33, const Lm(0, 0, 0.0));
+    // Left side (odd indices) clearly visible at 0.85, right side (even indices) occluded at 0.10.
+    // Overall 2-sided mean is 0.475 (< 0.5), but left side mean is 0.85 (>= 0.5).
+    for (final idx in pushUpReq) {
+      pts[idx] = Lm(100, 100, idx.isOdd ? 0.85 : 0.10);
+    }
+    expect(gate.update(pts, 0.0), isFalse);
+    expect(gate.update(pts, 2.0), isFalse);
+  });
+
+  test('LiveCueEngine does not fire Front knee back on a clean lunge whose back knee bends deeper', () {
+    // Facing right: right leg is FRONT (hip flexed ~95°, knee stacked right over ankle/foot),
+    // left leg is BACK (hip extended ~165°, knee bent tight ~60° ahead of back toes).
+    final lunge = _makePose(
+      shoulderX: 200,
+      shoulderY: 160,
+      hipX: 200,
+      hipY: 260,
+      lKneeX: 190,
+      lKneeY: 360,
+      rKneeX: 285,
+      rKneeY: 295,
+      lAnkleX: 115,
+      lAnkleY: 345,
+      rAnkleX: 285,
+      rAnkleY: 400,
+      shoulderSpread: 15,
+    );
+    lunge[lHeel] = const Lm(110, 345, 0.95);
+    lunge[lFoot] = const Lm(115, 385, 0.95);
+    lunge[rHeel] = const Lm(280, 400, 0.95);
+    lunge[rFoot] = const Lm(315, 400, 0.95);
+
+    final engine = LiveCueEngine('lunge');
+    engine.startRep();
+    for (var i = 0; i < 10; i++) {
+      expect(engine.update(lunge, 1.0 + i * 0.1, primaryAngle: 75, maxAngle: 120), isNull);
+    }
+  });
 }

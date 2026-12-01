@@ -3,6 +3,8 @@
 // moment an error has persisted for a few frames. This complements Model B, which speaks a fuller cue
 // after the rep. Thresholds are a bit stricter than the backend's SUPPORTS checks (coaching_kb.py), so the
 // phone only interrupts for clear errors.
+import 'dart:math' as math;
+
 import '../vision/geometry.dart';
 
 class LiveCue {
@@ -15,14 +17,14 @@ class LiveCue {
 class _Check {
   final String error, cue;
   final Set<String> blindViews; // views where this error can't be judged
-  final bool Function(Map<String, double> f, Map<String, double> base) bad;
+  final bool Function(Pose33 p, Map<String, double> f, Map<String, double> base) bad;
   _Check(this.error, this.cue, this.blindViews, this.bad);
 }
 
 bool _gt(double? v, double th) => v != null && !v.isNaN && v > th;
 bool _lt(double? v, double th) => v != null && !v.isNaN && v < th;
 
-bool _heelLifted(Map<String, double> f, Map<String, double> base) {
+bool _heelLifted(Pose33 _, Map<String, double> f, Map<String, double> base) {
   final v = f['heel_lift'];
   if (v == null || v.isNaN) return false;
   final b = base['heel_lift'];
@@ -33,6 +35,28 @@ bool _heelLifted(Map<String, double> f, Map<String, double> base) {
   return v > 0.22;
 }
 
+/// Identifies the true FRONT leg in a lunge via the more-flexed hip angle (the back hip is extended ~150-180°,
+/// whereas the front hip is flexed ~80-120°), preventing the back knee from triggering "Front knee back!".
+bool _frontKneePastToe(Pose33 p, Map<String, double> f, Map<String, double> _) {
+  final hl = f['hip_angle_left'], hr = f['hip_angle_right'];
+  if (hl == null || hl.isNaN || hr == null || hr.isNaN) return _gt(f['knee_past_toe'], 0.25);
+  final frontLeft = hl <= hr;
+  final knee = frontLeft ? lKnee : rKnee;
+  final ankle = frontLeft ? lAnkle : rAnkle;
+  final heel = frontLeft ? lHeel : rHeel;
+  final foot = frontLeft ? lFoot : rFoot;
+  if (p[knee].v < visThresh || p[ankle].v < visThresh || p[heel].v < visThresh || p[foot].v < visThresh) {
+    return false;
+  }
+  final shank = math.sqrt(math.pow(p[knee].x - p[ankle].x, 2) + math.pow(p[knee].y - p[ankle].y, 2));
+  if (shank < 1e-6) return false;
+  final dx = p[foot].x - p[heel].x;
+  if (dx.abs() < 0.08 * shank) return false; // foot pointing at/away from camera, can't judge knee-past-toe
+  final facing = dx > 0 ? 1.0 : -1.0;
+  final past = (p[knee].x - p[foot].x) * facing / shank;
+  return past > 0.25;
+}
+
 double? _max2(Map<String, double> f, String a, String b) {
   final v = [f[a], f[b]].whereType<double>().where((x) => !x.isNaN).toList();
   return v.isEmpty ? null : v.reduce((x, y) => x > y ? x : y);
@@ -40,18 +64,18 @@ double? _max2(Map<String, double> f, String a, String b) {
 
 final Map<String, List<_Check>> _checks = {
   'squat': [
-    _Check('knee_valgus', 'Knees out!', {'side'}, (f, _) => _lt(f['knee_to_ankle_width'], 0.75)),
-    _Check('forward_lean', 'Chest up!', {'front'}, (f, _) => _gt(f['trunk_lean_deg'], 50)),
+    _Check('knee_valgus', 'Knees out!', {'side'}, (_, f, __) => _lt(f['knee_to_ankle_width'], 0.75)),
+    _Check('forward_lean', 'Chest up!', {'front'}, (_, f, __) => _gt(f['trunk_lean_deg'], 50)),
     _Check('heel_lift', 'Heels down!', {'front'}, _heelLifted),
   ],
   'lunge': [
-    _Check('knee_alignment', 'Front knee back!', {'front'}, (f, _) => _gt(f['knee_past_toe'], 0.25)),
-    _Check('forward_lean', 'Stay tall!', {'front'}, (f, _) => _gt(f['trunk_lean_deg'], 45)),
+    _Check('knee_alignment', 'Front knee back!', {'front'}, _frontKneePastToe),
+    _Check('forward_lean', 'Stay tall!', {'front'}, (_, f, __) => _gt(f['trunk_lean_deg'], 45)),
   ],
   'push_up': [
-    _Check('hip_sag', 'Hips up!', {'front'}, (f, _) => _gt(f['hip_sag'], 0.08)),
+    _Check('hip_sag', 'Hips up!', {'front'}, (_, f, __) => _gt(f['hip_sag'], 0.08)),
     _Check('elbow_flare', 'Tuck your elbows!', {'side'},
-        (f, _) => _gt(_max2(f, 'shoulder_abduction_left', 'shoulder_abduction_right'), 80)),
+        (_, f, __) => _gt(_max2(f, 'shoulder_abduction_left', 'shoulder_abduction_right'), 80)),
   ],
 };
 
@@ -96,7 +120,7 @@ class LiveCueEngine {
         _streak[c.error] = 0;
         continue;
       }
-      final n = c.bad(f, _baseline) ? (_streak[c.error] ?? 0) + 1 : 0;
+      final n = c.bad(p, f, _baseline) ? (_streak[c.error] ?? 0) + 1 : 0;
       _streak[c.error] = n;
       if (n >= framesNeeded) {
         _firedThisRep = true;

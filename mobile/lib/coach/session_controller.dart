@@ -276,7 +276,7 @@ class SessionController extends ChangeNotifier {
 
       isMoving = _guard.updateMoving(smoothed, t);
       final postureOk = _guard.inExercisePosture(smoothed);
-      if (isMoving || !postureOk) {
+      if (!postureOk || (isMoving && (!counter.inDown || _guard.cancelDownWhenMoving))) {
         counter.cancelDown();
         _live.reset();
         _snaps.clear();
