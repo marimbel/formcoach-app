@@ -15,12 +15,23 @@ class LiveCue {
 class _Check {
   final String error, cue;
   final Set<String> blindViews; // views where this error can't be judged
-  final bool Function(Map<String, double>) bad;
+  final bool Function(Map<String, double> f, Map<String, double> base) bad;
   _Check(this.error, this.cue, this.blindViews, this.bad);
 }
 
 bool _gt(double? v, double th) => v != null && !v.isNaN && v > th;
 bool _lt(double? v, double th) => v != null && !v.isNaN && v < th;
+
+bool _heelLifted(Map<String, double> f, Map<String, double> base) {
+  final v = f['heel_lift'];
+  if (v == null || v.isNaN) return false;
+  final b = base['heel_lift'];
+  if (b != null && !b.isNaN) {
+    // Subtract standing flat-foot perspective offset (toes closer to camera project lower on screen).
+    return v > 0.12 && (v - b) > 0.11;
+  }
+  return v > 0.22;
+}
 
 double? _max2(Map<String, double> f, String a, String b) {
   final v = [f[a], f[b]].whereType<double>().where((x) => !x.isNaN).toList();
@@ -29,41 +40,55 @@ double? _max2(Map<String, double> f, String a, String b) {
 
 final Map<String, List<_Check>> _checks = {
   'squat': [
-    _Check('knee_valgus', 'Knees out!', {'side'}, (f) => _lt(f['knee_to_ankle_width'], 0.75)),
-    _Check('forward_lean', 'Chest up!', {'front'}, (f) => _gt(f['trunk_lean_deg'], 50)),
-    _Check('heel_lift', 'Heels down!', {}, (f) => _gt(f['heel_lift'], 0.12)),
+    _Check('knee_valgus', 'Knees out!', {'side'}, (f, _) => _lt(f['knee_to_ankle_width'], 0.75)),
+    _Check('forward_lean', 'Chest up!', {'front'}, (f, _) => _gt(f['trunk_lean_deg'], 50)),
+    _Check('heel_lift', 'Heels down!', {'front'}, _heelLifted),
   ],
   'lunge': [
-    _Check('knee_alignment', 'Front knee back!', {'front'}, (f) => _gt(f['knee_past_toe'], 0.25)),
-    _Check('forward_lean', 'Stay tall!', {'front'}, (f) => _gt(f['trunk_lean_deg'], 45)),
+    _Check('knee_alignment', 'Front knee back!', {'front'}, (f, _) => _gt(f['knee_past_toe'], 0.25)),
+    _Check('forward_lean', 'Stay tall!', {'front'}, (f, _) => _gt(f['trunk_lean_deg'], 45)),
   ],
   'push_up': [
-    _Check('hip_sag', 'Hips up!', {'front'}, (f) => _gt(f['hip_sag'], 0.08)),
+    _Check('hip_sag', 'Hips up!', {'front'}, (f, _) => _gt(f['hip_sag'], 0.08)),
     _Check('elbow_flare', 'Tuck your elbows!', {'side'},
-        (f) => _gt(_max2(f, 'shoulder_abduction_left', 'shoulder_abduction_right'), 80)),
+        (f, _) => _gt(_max2(f, 'shoulder_abduction_left', 'shoulder_abduction_right'), 80)),
   ],
 };
 
 /// One cue at most per rep, a cooldown between cues, and an error must persist for [framesNeeded]
-/// consecutive frames (~0.3 s at 10-15 fps) so a single noisy pose can't trigger it.
+/// consecutive frames (~0.5 s at 10-15 fps) deep enough in the rep so brief weight shifts can't trigger it.
 class LiveCueEngine {
   final String exercise;
   final int framesNeeded;
   final double cooldownS;
   final Map<String, int> _streak = {};
+  Map<String, double> _baseline = const {};
   bool _firedThisRep = false;
   double _lastAt = -100;
 
-  LiveCueEngine(this.exercise, {this.framesNeeded = 4, this.cooldownS = 4});
+  LiveCueEngine(this.exercise, {this.framesNeeded = 6, this.cooldownS = 5});
 
-  void startRep() {
+  void startRep({Pose33? standingPose}) {
     _streak.clear();
+    _firedThisRep = false;
+    _baseline = standingPose == null ? const {} : frameFeatures(standingPose, exercise);
+  }
+
+  void reset() {
+    _streak.clear();
+    _baseline = const {};
     _firedThisRep = false;
   }
 
-  LiveCue? update(Pose33 p, double t) {
+  /// Checks mid-rep features. If [primaryAngle] and [maxAngle] are supplied, waits until the
+  /// primary joint has actually bent to or past [maxAngle] before accumulating streaks.
+  LiveCue? update(Pose33 p, double t, {double? primaryAngle, double? maxAngle}) {
     final checks = _checks[exercise];
     if (checks == null || _firedThisRep || t - _lastAt < cooldownS) return null;
+    if (primaryAngle != null && maxAngle != null && (primaryAngle.isNaN || primaryAngle > maxAngle)) {
+      _streak.clear();
+      return null;
+    }
     final view = estimateView(p);
     final f = frameFeatures(p, exercise);
     for (final c in checks) {
@@ -71,7 +96,7 @@ class LiveCueEngine {
         _streak[c.error] = 0;
         continue;
       }
-      final n = c.bad(f) ? (_streak[c.error] ?? 0) + 1 : 0;
+      final n = c.bad(f, _baseline) ? (_streak[c.error] ?? 0) + 1 : 0;
       _streak[c.error] = n;
       if (n >= framesNeeded) {
         _firedThisRep = true;

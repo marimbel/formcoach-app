@@ -103,6 +103,19 @@ class RepCounter {
     }
   }
 
+  /// Aborts an in-progress descent (e.g. user started walking) without losing completed reps.
+  void cancelDown() {
+    if (state == 'down') {
+      state = 'up';
+      _min = double.infinity;
+    }
+  }
+
+  /// Reverts the most recent rep count if post-rep guards reject it as a false positive.
+  void undoLast() {
+    if (count > 0) count--;
+  }
+
   void reset() {
     state = 'init';
     count = 0;
@@ -116,6 +129,10 @@ class VisibilityGate {
   final double gateSeconds, minMeanVisibility;
   double? _badSince;
   VisibilityGate(this.requiredIdx, {this.gateSeconds = 1.0, this.minMeanVisibility = 0.5});
+
+  void reset() {
+    _badSince = null;
+  }
 
   /// Returns true when the user should be asked to reposition.
   /// OK = one whole side of the body is visible and overall visibility is reasonable. (Requiring both sides

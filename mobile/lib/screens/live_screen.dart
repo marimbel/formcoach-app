@@ -162,8 +162,19 @@ class _LiveScreenState extends State<LiveScreen> {
                   _topBar(),
                   if (s.needsReposition) ...[const SizedBox(height: 12), _repositionBanner()],
                   if (s.paused) ...[const SizedBox(height: 12), const _Pill(text: 'Paused', dark: true)],
-                  if (s.showLiveCue && !s.paused) ...[const SizedBox(height: 16), _LiveCueBanner(text: s.liveCue!.cue)],
+                  if (!s.paused && !s.inCountdown && !s.needsReposition && s.isMoving) ...[
+                    const SizedBox(height: 12),
+                    const _Pill(text: 'Hold still to begin', dark: true),
+                  ],
+                  if (s.showLiveCue && !s.paused && !s.inCountdown) ...[
+                    const SizedBox(height: 16),
+                    _LiveCueBanner(text: s.liveCue!.cue),
+                  ],
                   const Spacer(),
+                  if (s.inCountdown && !s.paused) ...[
+                    _CountdownOverlay(seconds: s.countdownRemaining, onSkip: s.skipCountdown),
+                    const Spacer(),
+                  ],
                   _alertCard(context),
                   const SizedBox(height: 12),
                   if (s.setReps > 0 && !s.paused) ...[
@@ -268,6 +279,15 @@ class _LiveScreenState extends State<LiveScreen> {
   Widget _alertCard(BuildContext context) {
     final fc = context.fc;
     final r = s.lastReply;
+    if (s.inCountdown) {
+      return _AlertShell(
+        background: fc.card,
+        border: fc.cardBorder,
+        icon: Icon(Icons.directions_walk, color: Theme.of(context).colorScheme.primary),
+        title: 'Get in position',
+        body: widget.ex.cameraHint,
+      );
+    }
     if (r == null) {
       return _AlertShell(
         background: fc.card,
@@ -426,6 +446,33 @@ class _AlertShell extends StatelessWidget {
       ),
     );
   }
+}
+
+class _CountdownOverlay extends StatelessWidget {
+  final int seconds;
+  final VoidCallback onSkip;
+  const _CountdownOverlay({required this.seconds, required this.onSkip});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
+        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('Get in position', style: TextStyle(color: Colors.white70, fontSize: 16, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 4),
+          Text('$seconds', style: const TextStyle(color: Colors.white, fontSize: 64, fontWeight: FontWeight.w800, height: 1.05)),
+          const SizedBox(height: 10),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.white),
+            onPressed: onSkip,
+            child: const Text('Skip'),
+          ),
+        ]),
+      );
 }
 
 class _Pill extends StatelessWidget {

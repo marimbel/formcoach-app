@@ -6,7 +6,7 @@
 //   During the rep: on-device mid-rep cues (live_cues.dart). Between sets: Gemini set coach (endSet()).
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show Size;
+import 'dart:math' as math;
 
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
@@ -18,6 +18,7 @@ import '../vision/form_classifier.dart';
 import '../vision/frame_sampler.dart';
 import '../vision/geometry.dart';
 import '../vision/pose_service.dart';
+import '../vision/rep_guard.dart';
 import '../vision/temporal.dart';
 import 'coach_client.dart';
 import 'live_cues.dart';
@@ -51,11 +52,14 @@ class SessionController extends ChangeNotifier {
   late final RepCounter counter;
   late final VisibilityGate gate;
   late final LiveCueEngine _live;
+  late final RepGuard _guard;
+  Timer? _countdownTimer;
 
   // UI state
   Pose33? landmarks;
   Size? uprightSize;
   bool needsReposition = false;
+  bool isMoving = false;
   bool coachBusy = false;
   bool paused = false;
   bool audioEnabled;
@@ -63,12 +67,16 @@ class SessionController extends ChangeNotifier {
   String? cameraError;
   bool liveCuesEnabled;
   LiveCue? liveCue; // last mid-rep cue (shown briefly as a banner)
+  int countdownRemaining = 0;
+  final int initialCountdownSeconds;
   int setIndex = 1;
   int _setStartRep = 0, _setStartCount = 0;
   double _setStartT = 0;
 
   // per-rep state
   final List<_Snap> _snaps = [];
+  Pose33? _lastUpLm;
+  Pose33? _repStartLm;
   double _visSum = 0;
   int _visN = 0;
   final List<String> _history = [];
@@ -86,11 +94,13 @@ class SessionController extends ChangeNotifier {
     this.audioEnabled = true,
     this.liveCuesEnabled = true,
     this.preferFrontCamera = true,
+    this.initialCountdownSeconds = 5,
     CoachClient? coachClient,
   }) : coach = coachClient ?? CoachClient() {
     counter = RepCounter(top: ex.top, bottomEnter: ex.bottomEnter, minRepSeconds: ex.minRepSeconds);
-    gate = VisibilityGate(ex.requiredLandmarks, gateSeconds: config.gateSeconds);
+    gate = VisibilityGate(ex.requiredLandmarks, gateSeconds: math.max(config.gateSeconds, 1.8));
     _live = LiveCueEngine(ex.id);
+    _guard = RepGuard(ex.id);
     log = SessionLog(
         sessionId: DateTime.now().millisecondsSinceEpoch.toString(),
         exercise: ex.id,
@@ -106,6 +116,7 @@ class SessionController extends ChangeNotifier {
 
   bool get isFrontCamera => controller?.description.lensDirection == CameraLensDirection.front;
   bool get modelALoaded => classifier != null;
+  bool get inCountdown => countdownRemaining > 0;
   int get reps => counter.count;
   int get setReps => counter.count - _setStartCount;
   bool get showLiveCue => liveCue != null && _now - liveCue!.t < 1.6;
@@ -120,10 +131,59 @@ class SessionController extends ChangeNotifier {
       final i = _cameras.indexWhere((c) => c.lensDirection == want);
       _camIndex = i >= 0 ? i : 0;
       await _openCamera();
+      if (!_disposed && initialCountdownSeconds > 0) {
+        if (audioEnabled) _tts.speak('Get in position.');
+        _beginCountdown(initialCountdownSeconds, onCompleteSpeak: 'Ready.');
+      }
     } on CameraException catch (e) {
       cameraError = 'Camera unavailable: ${e.description ?? e.code}. Check camera permission in Settings.';
       _notify();
     }
+  }
+
+  void _beginCountdown(int seconds, {String? onCompleteSpeak}) {
+    _countdownTimer?.cancel();
+    countdownRemaining = seconds;
+    needsReposition = false;
+    isMoving = false;
+    _resetTrackingState();
+    _notify();
+    if (seconds <= 0) return;
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_disposed) {
+        timer.cancel();
+        return;
+      }
+      if (paused) return;
+      countdownRemaining--;
+      if (countdownRemaining <= 0) {
+        countdownRemaining = 0;
+        timer.cancel();
+        _resetTrackingState();
+        if (audioEnabled && onCompleteSpeak != null && onCompleteSpeak.isNotEmpty) {
+          _tts.speak(onCompleteSpeak);
+        }
+      }
+      _notify();
+    });
+  }
+
+  void skipCountdown() {
+    if (!inCountdown) return;
+    _countdownTimer?.cancel();
+    countdownRemaining = 0;
+    _resetTrackingState();
+    _notify();
+  }
+
+  void _resetTrackingState() {
+    gate.reset();
+    _guard.reset();
+    _live.reset();
+    counter.cancelDown();
+    _snaps.clear();
+    _lastUpLm = null;
+    _repStartLm = null;
   }
 
   Future<void> _openCamera() async {
@@ -191,8 +251,20 @@ class SessionController extends ChangeNotifier {
       final smoothed = pf == null ? null : _smoother(pf.landmarks, t);
       landmarks = smoothed;
       uprightSize = pf?.uprightSize ?? uprightSize;
+      if (inCountdown) {
+        needsReposition = false;
+        isMoving = false;
+        _notify();
+        return; // let the user get into position while still showing the skeleton
+      }
+
       needsReposition = gate.update(smoothed, t);
       if (needsReposition) {
+        isMoving = false;
+        counter.cancelDown();
+        _live.reset();
+        _snaps.clear();
+        _repStartLm = null;
         _promptReposition(t);
         _notify();
         return; // don't count or judge reps we can't see
@@ -202,16 +274,32 @@ class SessionController extends ChangeNotifier {
         return;
       }
 
+      isMoving = _guard.updateMoving(smoothed, t);
+      final postureOk = _guard.inExercisePosture(smoothed);
+      if (isMoving || !postureOk) {
+        counter.cancelDown();
+        _live.reset();
+        _snaps.clear();
+        _repStartLm = null;
+        _notify();
+        return; // ignore walking toward/away from camera or wrong gross posture
+      }
+
+      final wasDown = counter.inDown;
       final angle = primaryAngle(smoothed, ex.angle, ex.combine);
       final ev = counter.update(angle, t);
+      if (!wasDown && !ev.enteredDown) {
+        _lastUpLm = smoothed;
+      }
       if (ev.enteredDown) {
+        _repStartLm = _lastUpLm ?? smoothed;
         _snaps.clear();
         _visSum = 0;
         _visN = 0;
-        _live.startRep();
+        _live.startRep(standingPose: _repStartLm);
       }
       if (counter.inDown && liveCuesEnabled) {
-        final cue = _live.update(smoothed, t);
+        final cue = _live.update(smoothed, t, primaryAngle: angle, maxAngle: _guard.liveCueMaxAngle);
         if (cue != null) _speakLive(cue);
       }
       if (counter.inDown || ev.completed != null) {
@@ -223,8 +311,15 @@ class SessionController extends ChangeNotifier {
         final snaps = List<_Snap>.from(_snaps);
         final vis = _visN > 0 ? _visSum / _visN : 0.0;
         final bottomLm = snaps.isNotEmpty ? snaps.first.landmarks : smoothed;
-        final reqVisible = allVisible(bottomLm, ex.requiredLandmarks);
-        unawaited(_handleRep(ev.completed!, snaps, vis, reqVisible, t));
+        final valid = _guard.isValidCompletedRep(ev.completed!, startPose: _repStartLm, bottomPose: bottomLm);
+        _repStartLm = null;
+        if (!valid) {
+          counter.undoLast();
+          _snaps.clear();
+        } else {
+          final reqVisible = allVisible(bottomLm, ex.requiredLandmarks);
+          unawaited(_handleRep(ev.completed!, snaps, vis, reqVisible, t));
+        }
       }
       _notify();
     } catch (e, st) {
@@ -371,10 +466,14 @@ class SessionController extends ChangeNotifier {
     lastReply = null;
     resume();
     if (audioEnabled && last != null && last.cue.isNotEmpty) _tts.speak(last.cue);
+    if (initialCountdownSeconds > 0) {
+      _beginCountdown(math.min(3, initialCountdownSeconds));
+    }
   }
 
   Future<String> finish() async {
     _disposed = true;
+    _countdownTimer?.cancel();
     final c = controller;
     controller = null;
     try {
@@ -390,6 +489,7 @@ class SessionController extends ChangeNotifier {
   void dispose() {
     if (!_disposed) {
       _disposed = true;
+      _countdownTimer?.cancel();
       controller?.dispose();
       _pose.close();
     }
